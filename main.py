@@ -269,10 +269,11 @@ async def ai_chat(message: Message):
 
         await message.answer(answer[:4000])
 
-    except Exception:
-        await message.answer(
-            "⚠️ Сейчас ИИ недоступен. Попробуй ещё раз."
-        )
+   except Exception as e:
+    print("GROQ ERROR:", repr(e), flush=True)
+    await message.answer(
+        "⚠️ Сейчас ИИ недоступен. Попробуй ещё раз."
+    )
 
 async def on_startup(app):
     base_url = os.getenv("RENDER_EXTERNAL_URL")
