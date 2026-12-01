@@ -3,6 +3,8 @@ import os
 import time
 import sqlite3
 import aiohttp
+from aiohttp import web
+from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_application
 from aiogram import Bot, Dispatcher, F
 from aiogram.types import (
     Message, CallbackQuery, LabeledPrice,
@@ -272,9 +274,37 @@ async def ai_chat(message: Message):
             "⚠️ Сейчас ИИ недоступен. Попробуй ещё раз."
         )
 
-async def main():
-    await dp.start_polling(bot)
+async def on_startup(app):
+    base_url = os.getenv("RENDER_EXTERNAL_URL")
+    if not base_url:
+        raise RuntimeError("RENDER_EXTERNAL_URL is missing")
+
+    await bot.set_webhook(f"{base_url}/webhook")
+
+
+def main():
+    app = web.Application()
+
+    app.router.add_get(
+        "/",
+        lambda request: web.Response(text="XAOS AI is running")
+    )
+
+    webhook_handler = SimpleRequestHandler(
+        dispatcher=dp,
+        bot=bot
+    )
+    webhook_handler.register(app, path="/webhook")
+
+    setup_application(app, dp, bot=bot)
+    app.on_startup.append(on_startup)
+
+    web.run_app(
+        app,
+        host="0.0.0.0",
+        port=int(os.getenv("PORT", 10000))
+    )
+
 
 if __name__ == "__main__":
-    import asyncio
-    asyncio.run(main())
+    main()
