@@ -399,6 +399,54 @@ async def generate_image(prompt, uid):
             except Exception as exc:
                 raise RuntimeError("Cloudflare returned invalid base64 image data") from exc
 
+async def enhance_image_prompt(prompt):
+    """Turn a short user request into a clear, detailed image prompt using Groq."""
+    if not GROQ_KEY:
+        return prompt
+
+    system_prompt = (
+        "You are an expert visual prompt writer for an image-generation model. "
+        "Rewrite the user's image idea as one concise, detailed prompt in English. "
+        "Preserve the exact subject, requested objects, colors, actions, setting, "
+        "composition, and any explicitly requested art style. Add useful visual "
+        "details such as lighting, camera perspective, materials, textures, and "
+        "background only when they fit the request. If the user asks for a drawing, "
+        "anime, cartoon, illustration, 3D render, or another stylized result, keep "
+        "that style and do not turn it into a photograph. Otherwise aim for natural, "
+        "believable photorealism. Do not add unrelated objects, text, logos, or "
+        "watermarks. Do not explain your work, use headings, or include quotation marks. "
+        "Return only the final image prompt, under 900 characters."
+    )
+
+    try:
+        timeout = aiohttp.ClientTimeout(total=45)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {GROQ_KEY}",
+                    "Content-Type": "application/json"
+                },
+                json={
+                    "model": GROQ_MODEL,
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": prompt[:2000]}
+                    ],
+                    "temperature": 0.4,
+                    "max_tokens": 350
+                }
+            ) as response:
+                data = await response.json()
+                if response.status != 200:
+                    raise RuntimeError(str(data)[:500])
+                result = data["choices"][0]["message"]["content"].strip()
+                return result[:1200] if result else prompt
+    except Exception as e:
+        print("PROMPT ENHANCEMENT ERROR:", repr(e), flush=True)
+        # Keep image generation available even if the prompt helper is unavailable.
+        return prompt
+
 @dp.message(F.text, lambda m: m.from_user.id in pending_actions)
 async def admin_input(message: Message):
     uid = message.from_user.id
@@ -531,9 +579,11 @@ async def ai_or_image_prompt(message: Message):
         if not is_admin(uid) and used >= limit:
             await message.answer(f"⛔ Лимит изображений исчерпан: {used}/{limit} за сегодня.")
             return
-        status = await message.answer("🎨 Создаю детализированное изображение. Это может занять несколько минут…")
+        status = await message.answer("✨ Улучшаю описание и готовлю изображение…")
         try:
-            image_bytes = await generate_image(text, uid)
+            enhanced_prompt = await enhance_image_prompt(text)
+            await status.edit_text("🎨 Создаю изображение. Это может занять несколько минут…")
+            image_bytes = await generate_image(enhanced_prompt, uid)
             await message.answer_photo(
                 BufferedInputFile(image_bytes, filename="xaos_image.png"),
                 caption=f"✨ Готово!\nТариф: {plan}"
