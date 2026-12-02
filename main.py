@@ -24,9 +24,10 @@ TOKEN = os.getenv("BOT_TOKEN")
 GROQ_KEY = os.getenv("GROQ_API_KEY")
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 
-# Separate OpenAI API key for image generation (not the Groq key).
-OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
-IMAGE_MODEL = os.getenv("IMAGE_MODEL", "gpt-image-2.6-flare")
+# Cloudflare Workers AI image generation.
+CLOUDFLARE_ACCOUNT_ID = os.getenv("CLOUDFLARE_ACCOUNT_ID")
+CLOUDFLARE_API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN")
+IMAGE_MODEL = os.getenv("IMAGE_MODEL", "@cf/black-forest-labs/flux-1-schnell")
 
 ROOT_ADMIN_ID = int(os.getenv("ADMIN_ID", "8742558037"))
 PRO_STARS = int(os.getenv("PRO_STARS", "100"))
@@ -315,10 +316,10 @@ async def chat_callback(call: CallbackQuery):
 @dp.callback_query(F.data == "image")
 async def image_callback(call: CallbackQuery):
     plan, used, limit = image_usage(call.from_user.id)
-    if not OPENAI_API_KEY:
+    if not CLOUDFLARE_ACCOUNT_ID or not CLOUDFLARE_API_TOKEN:
         await call.message.answer(
             "⚠️ Генерация изображений ещё не настроена.\n"
-            "Администратору нужно добавить OPENAI_API_KEY в Render."
+            "Администратору нужно проверить CLOUDFLARE_ACCOUNT_ID и CLOUDFLARE_API_TOKEN в Render."
         )
     else:
         image_prompt_mode.add(call.from_user.id)
@@ -331,33 +332,44 @@ async def image_callback(call: CallbackQuery):
     await call.answer()
 
 async def generate_image(prompt, uid):
+    url = (
+        "https://api.cloudflare.com/client/v4/accounts/"
+        f"{CLOUDFLARE_ACCOUNT_ID}/ai/run/{IMAGE_MODEL}"
+    )
     headers = {
-        "Authorization": f"Bearer {OPENAI_API_KEY}",
+        "Authorization": f"Bearer {CLOUDFLARE_API_TOKEN}",
         "Content-Type": "application/json"
     }
     body = {
-        "model": IMAGE_MODEL,
         "prompt": prompt,
-        "size": "1024x1024",
-        "quality": "medium",
-        "output_format": "png",
-        "n": 1
+        "steps": 4
     }
     timeout = aiohttp.ClientTimeout(total=240)
     async with aiohttp.ClientSession(timeout=timeout) as session:
-        async with session.post(
-            "https://api.openai.com/v1/images/generations",
-            headers=headers,
-            json=body
-        ) as response:
-            data = await response.json()
+        async with session.post(url, headers=headers, json=body) as response:
+            content_type = response.headers.get("Content-Type", "")
             if response.status != 200:
-                detail = data.get("error", {}).get("message", str(data))
-                raise RuntimeError(f"Image API {response.status}: {detail}")
-            encoded = data["data"][0].get("b64_json")
+                try:
+                    data = await response.json()
+                    detail = data.get("errors") or data.get("messages") or data
+                except Exception:
+                    detail = (await response.text())[:1000]
+                raise RuntimeError(f"Cloudflare Image API {response.status}: {detail}")
+
+            if content_type.startswith("image/"):
+                return await response.read()
+
+            data = await response.json()
+            result = data.get("result", data)
+            encoded = result.get("image") if isinstance(result, dict) else result
+            if not encoded and isinstance(data.get("image"), str):
+                encoded = data["image"]
             if not encoded:
-                raise RuntimeError("Image API returned no image data")
-            return base64.b64decode(encoded)
+                raise RuntimeError(f"Cloudflare returned no image data: {str(data)[:1000]}")
+            try:
+                return base64.b64decode(encoded)
+            except Exception as exc:
+                raise RuntimeError("Cloudflare returned invalid base64 image data") from exc
 
 @dp.message(F.text, lambda m: m.from_user.id in pending_actions)
 async def admin_input(message: Message):
@@ -484,8 +496,8 @@ async def ai_or_image_prompt(message: Message):
     # Image generation is selected by the image menu and next prompt.
     if uid in image_prompt_mode:
         image_prompt_mode.discard(uid)
-        if not OPENAI_API_KEY:
-            await message.answer("⚠️ Не задан OPENAI_API_KEY в Render.")
+        if not CLOUDFLARE_ACCOUNT_ID or not CLOUDFLARE_API_TOKEN:
+            await message.answer("⚠️ Не заданы CLOUDFLARE_ACCOUNT_ID или CLOUDFLARE_API_TOKEN в Render.")
             return
         plan, used, limit = image_usage(uid)
         if not is_admin(uid) and used >= limit:
@@ -507,7 +519,7 @@ async def ai_or_image_prompt(message: Message):
             print("IMAGE GENERATION ERROR:", repr(e), flush=True)
             await status.edit_text(
                 "⚠️ Не удалось создать изображение. Попробуй ещё раз позже.\n"
-                "Если ошибка повторяется, проверь OPENAI_API_KEY и доступ к модели."
+                "Если ошибка повторяется, проверь Cloudflare Workers AI в Render Logs."
             )
         return
 
