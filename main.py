@@ -8,24 +8,32 @@ from aiohttp import web
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import CommandStart, Command
 from aiogram.types import (
-    Message, CallbackQuery, LabeledPrice,
-    PreCheckoutQuery, InlineKeyboardMarkup,
+    Message,
+    CallbackQuery,
+    LabeledPrice,
+    PreCheckoutQuery,
+    InlineKeyboardMarkup,
     InlineKeyboardButton
 )
 from aiogram.webhook.aiohttp_server import (
-    SimpleRequestHandler, setup_application
+    SimpleRequestHandler,
+    setup_application
 )
 
-# =========================
+# ==========================================
 # НАСТРОЙКИ
-# =========================
+# ==========================================
 
 TOKEN = os.getenv("BOT_TOKEN")
 GROQ_KEY = os.getenv("GROQ_API_KEY")
-GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+GROQ_MODEL = os.getenv(
+    "GROQ_MODEL",
+    "llama-3.3-70b-versatile"
+)
 
-# Главный администратор
-ROOT_ADMIN_ID = int(os.getenv("ADMIN_ID", "8742558037"))
+ROOT_ADMIN_ID = int(
+    os.getenv("ADMIN_ID", "8742558037")
+)
 
 PRO_STARS = int(os.getenv("PRO_STARS", "100"))
 ULTRA_STARS = int(os.getenv("ULTRA_STARS", "250"))
@@ -36,11 +44,12 @@ if not TOKEN:
 bot = Bot(TOKEN)
 dp = Dispatcher()
 
-# =========================
+# ==========================================
 # БАЗА ДАННЫХ
-# =========================
+# ==========================================
 
 db = sqlite3.connect("xaos.db")
+
 db.execute("""
 CREATE TABLE IF NOT EXISTS users (
     user_id INTEGER PRIMARY KEY,
@@ -59,13 +68,36 @@ CREATE TABLE IF NOT EXISTS admins (
 )
 """)
 
+db.execute("""
+CREATE TABLE IF NOT EXISTS admin_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    admin_id INTEGER,
+    action TEXT,
+    target_id INTEGER,
+    details TEXT,
+    created_at INTEGER
+)
+""")
+
+db.execute("""
+CREATE TABLE IF NOT EXISTS payments (
+    charge_id TEXT PRIMARY KEY,
+    user_id INTEGER,
+    plan TEXT,
+    amount INTEGER,
+    created_at INTEGER
+)
+""")
+
 db.commit()
 
 history = {}
-
-# Временное ожидание ввода от администратора
 pending_actions = {}
 
+
+# ==========================================
+# ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ
+# ==========================================
 
 def get_user(uid):
     db.execute(
@@ -75,7 +107,11 @@ def get_user(uid):
     db.commit()
 
     return db.execute(
-        "SELECT plan, expires, day, used FROM users WHERE user_id=?",
+        """
+        SELECT plan, expires, day, used
+        FROM users
+        WHERE user_id=?
+        """,
         (uid,)
     ).fetchone()
 
@@ -96,26 +132,52 @@ def is_admin(uid):
     return result is not None
 
 
+def log_admin_action(admin_id, action, target_id, details=""):
+    db.execute(
+        """
+        INSERT INTO admin_logs
+        (admin_id, action, target_id, details, created_at)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (
+            admin_id,
+            action,
+            target_id,
+            details,
+            int(time.time())
+        )
+    )
+    db.commit()
+
+
 def check_user(uid):
     plan, expires, day, used = get_user(uid)
     now = int(time.time())
 
-    # Главный администратор всегда имеет ULTRA
+    # Главный администратор: ULTRA без ограничений
     if is_root(uid):
         db.execute(
-            "UPDATE users SET plan='ULTRA', expires=0 WHERE user_id=?",
+            """
+            UPDATE users
+            SET plan='ULTRA', expires=0
+            WHERE user_id=?
+            """,
             (uid,)
         )
         db.commit()
+
         return "ULTRA", used, "∞"
 
     # Проверка срока подписки
     if plan != "FREE" and expires != 0 and expires <= now:
         plan = "FREE"
-        expires = 0
 
         db.execute(
-            "UPDATE users SET plan='FREE', expires=0 WHERE user_id=?",
+            """
+            UPDATE users
+            SET plan='FREE', expires=0
+            WHERE user_id=?
+            """,
             (uid,)
         )
         db.commit()
@@ -126,7 +188,11 @@ def check_user(uid):
         used = 0
 
         db.execute(
-            "UPDATE users SET day=?, used=0 WHERE user_id=?",
+            """
+            UPDATE users
+            SET day=?, used=0
+            WHERE user_id=?
+            """,
             (today, uid)
         )
         db.commit()
@@ -142,26 +208,36 @@ def check_user(uid):
 
 def menu(uid):
     buttons = [
-        [InlineKeyboardButton(
-            text="💬 Общаться с ИИ",
-            callback_data="chat"
-        )],
-        [InlineKeyboardButton(
-            text="🎨 Генерация изображений",
-            callback_data="image"
-        )],
-        [InlineKeyboardButton(
-            text="💎 Подписки",
-            callback_data="plans"
-        )],
-        [InlineKeyboardButton(
-            text="💳 Покупка за гривны",
-            url="https://t.me/xaosAI"
-        )],
-        [InlineKeyboardButton(
-            text="👤 Мой профиль",
-            callback_data="profile"
-        )]
+        [
+            InlineKeyboardButton(
+                text="💬 Общаться с ИИ",
+                callback_data="chat"
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text="🎨 Генерация изображений",
+                callback_data="image"
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text="💎 Подписки",
+                callback_data="plans"
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text="💳 Покупка за гривны",
+                url="https://t.me/xaosAI"
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text="👤 Мой профиль",
+                callback_data="profile"
+            )
+        ]
     ]
 
     if is_admin(uid):
@@ -175,9 +251,68 @@ def menu(uid):
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
-# =========================
-# ПОЛЬЗОВАТЕЛЬСКОЕ МЕНЮ
-# =========================
+def admin_keyboard(uid):
+    buttons = [
+        [
+            InlineKeyboardButton(
+                text="📊 Статистика",
+                callback_data="admin_stats"
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text="👥 Пользователи",
+                callback_data="admin_users"
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text="🎁 Выдать подписку",
+                callback_data="admin_grant"
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text="❌ Снять подписку",
+                callback_data="admin_revoke"
+            )
+        ]
+    ]
+
+    if is_root(uid):
+        buttons.extend([
+            [
+                InlineKeyboardButton(
+                    text="➕ Выдать админ-права",
+                    callback_data="admin_add"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="➖ Снять админ-права",
+                    callback_data="admin_remove"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="🛡 Список администраторов",
+                    callback_data="admin_list"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="📜 Журнал действий",
+                    callback_data="admin_logs"
+                )
+            ]
+        ])
+
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+# ==========================================
+# СТАРТ И ПОЛЬЗОВАТЕЛЬСКОЕ МЕНЮ
+# ==========================================
 
 @dp.message(CommandStart())
 async def start(message: Message):
@@ -194,7 +329,19 @@ async def start(message: Message):
 @dp.message(Command("clear"))
 async def clear(message: Message):
     history.pop(message.from_user.id, None)
-    await message.answer("🧹 История диалога очищена!")
+
+    await message.answer(
+        "🧹 История диалога очищена!"
+    )
+
+
+@dp.message(Command("cancel"))
+async def cancel(message: Message):
+    pending_actions.pop(message.from_user.id, None)
+
+    await message.answer(
+        "❌ Действие отменено."
+    )
 
 
 @dp.callback_query(F.data == "chat")
@@ -202,6 +349,7 @@ async def chat(call: CallbackQuery):
     await call.message.answer(
         "💬 Напиши свой вопрос. Я готов ответить!"
     )
+
     await call.answer()
 
 
@@ -210,29 +358,27 @@ async def image(call: CallbackQuery):
     await call.message.answer(
         "🎨 Генерация изображений пока не подключена."
     )
+
     await call.answer()
 
 
 @dp.callback_query(F.data == "profile")
 async def profile(call: CallbackQuery):
     uid = call.from_user.id
+
     plan, used, limit = check_user(uid)
+    row = get_user(uid)
+    expires = row[1]
 
-    if is_root(uid):
+    if expires == 0 and plan != "FREE":
         expiry_text = "♾ Навсегда"
+    elif plan == "FREE":
+        expiry_text = "Нет подписки"
     else:
-        row = get_user(uid)
-        expires = row[1]
-
-        if plan == "FREE":
-            expiry_text = "Нет подписки"
-        elif expires == 0:
-            expiry_text = "♾ Навсегда"
-        else:
-            expiry_text = time.strftime(
-                "%d.%m.%Y %H:%M",
-                time.localtime(expires)
-            )
+        expiry_text = time.strftime(
+            "%d.%m.%Y %H:%M",
+            time.localtime(expires)
+        )
 
     await call.message.answer(
         "👤 Твой профиль XAOS AI\n\n"
@@ -245,25 +391,31 @@ async def profile(call: CallbackQuery):
     await call.answer()
 
 
-# =========================
-# ПОКУПКА ПОДПИСКИ
-# =========================
+# ==========================================
+# ПОДПИСКИ И TELEGRAM STARS
+# ==========================================
 
 @dp.callback_query(F.data == "plans")
 async def plans(call: CallbackQuery):
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(
-            text=f"💎 PRO — {PRO_STARS} ⭐",
-            callback_data="buy_PRO"
-        )],
-        [InlineKeyboardButton(
-            text=f"👑 ULTRA — {ULTRA_STARS} ⭐",
-            callback_data="buy_ULTRA"
-        )],
-        [InlineKeyboardButton(
-            text="💳 Купить за гривны",
-            url="https://t.me/xaosAI"
-        )]
+        [
+            InlineKeyboardButton(
+                text=f"💎 PRO — {PRO_STARS} ⭐",
+                callback_data="buy_PRO"
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text=f"👑 ULTRA — {ULTRA_STARS} ⭐",
+                callback_data="buy_ULTRA"
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text="💳 Купить за гривны",
+                url="https://t.me/xaosAI"
+            )
+        ]
     ])
 
     await call.message.answer(
@@ -279,7 +431,10 @@ async def buy(call: CallbackQuery):
     plan = call.data.split("_", 1)[1]
 
     if plan not in ("PRO", "ULTRA"):
-        await call.answer("Неизвестный тариф", show_alert=True)
+        await call.answer(
+            "Неизвестный тариф.",
+            show_alert=True
+        )
         return
 
     amount = PRO_STARS if plan == "PRO" else ULTRA_STARS
@@ -318,7 +473,10 @@ async def checkout(query: PreCheckoutQuery):
         )
         return
 
-    if query.currency != "XTR" or query.total_amount != expected:
+    if (
+        query.currency != "XTR"
+        or query.total_amount != expected
+    ):
         await query.answer(
             ok=False,
             error_message="Не удалось проверить оплату."
@@ -340,7 +498,9 @@ async def payment(message: Message):
         plan = "ULTRA"
         expected = ULTRA_STARS
     else:
-        await message.answer("Ошибка: неизвестный тариф.")
+        await message.answer(
+            "Ошибка: неизвестный тариф."
+        )
         return
 
     if (
@@ -352,7 +512,35 @@ async def payment(message: Message):
         )
         return
 
+    charge_id = payment_info.telegram_payment_charge_id
+
+    existing = db.execute(
+        "SELECT 1 FROM payments WHERE charge_id=?",
+        (charge_id,)
+    ).fetchone()
+
+    if existing:
+        await message.answer(
+            "Этот платёж уже был обработан."
+        )
+        return
+
     expires = int(time.time()) + 30 * 86400
+
+    db.execute(
+        """
+        INSERT INTO payments
+        (charge_id, user_id, plan, amount, created_at)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (
+            charge_id,
+            message.from_user.id,
+            plan,
+            payment_info.total_amount,
+            int(time.time())
+        )
+    )
 
     db.execute(
         """
@@ -362,6 +550,7 @@ async def payment(message: Message):
         """,
         (plan, expires, message.from_user.id)
     )
+
     db.commit()
 
     await message.answer(
@@ -371,55 +560,18 @@ async def payment(message: Message):
     )
 
 
-# =========================
+# ==========================================
 # АДМИН-ПАНЕЛЬ
-# =========================
-
-def admin_keyboard(uid):
-    buttons = [
-        [InlineKeyboardButton(
-            text="📊 Статистика",
-            callback_data="admin_stats"
-        )],
-        [InlineKeyboardButton(
-            text="👥 Пользователи",
-            callback_data="admin_users"
-        )],
-        [InlineKeyboardButton(
-            text="🎁 Выдать подписку",
-            callback_data="admin_grant"
-        )],
-        [InlineKeyboardButton(
-            text="❌ Снять подписку",
-            callback_data="admin_revoke"
-        )]
-    ]
-
-    if is_root(uid):
-        buttons.extend([
-            [InlineKeyboardButton(
-                text="➕ Выдать админ-права",
-                callback_data="admin_add"
-            )],
-            [InlineKeyboardButton(
-                text="➖ Снять админ-права",
-                callback_data="admin_remove"
-            )],
-            [InlineKeyboardButton(
-                text="🛡 Список администраторов",
-                callback_data="admin_list"
-            )]
-        ])
-
-    return InlineKeyboardMarkup(inline_keyboard=buttons)
-
+# ==========================================
 
 @dp.message(Command("admin"))
 async def admin_command(message: Message):
     uid = message.from_user.id
 
     if not is_admin(uid):
-        await message.answer("⛔ У тебя нет доступа.")
+        await message.answer(
+            "⛔ У тебя нет доступа."
+        )
         return
 
     await message.answer(
@@ -431,7 +583,10 @@ async def admin_command(message: Message):
 @dp.callback_query(F.data == "admin_panel")
 async def admin_panel(call: CallbackQuery):
     if not is_admin(call.from_user.id):
-        await call.answer("Нет доступа.", show_alert=True)
+        await call.answer(
+            "Нет доступа.",
+            show_alert=True
+        )
         return
 
     await call.message.answer(
@@ -442,10 +597,17 @@ async def admin_panel(call: CallbackQuery):
     await call.answer()
 
 
+# ==========================================
+# СТАТИСТИКА
+# ==========================================
+
 @dp.callback_query(F.data == "admin_stats")
 async def admin_stats(call: CallbackQuery):
     if not is_admin(call.from_user.id):
-        await call.answer("Нет доступа.", show_alert=True)
+        await call.answer(
+            "Нет доступа.",
+            show_alert=True
+        )
         return
 
     total = db.execute(
@@ -468,22 +630,34 @@ async def admin_stats(call: CallbackQuery):
         "SELECT COUNT(*) FROM admins"
     ).fetchone()[0] + 1
 
+    payments_count = db.execute(
+        "SELECT COUNT(*) FROM payments"
+    ).fetchone()[0]
+
     await call.message.answer(
         "📊 Статистика XAOS AI\n\n"
         f"👥 Всего пользователей: {total}\n"
         f"🆓 FREE: {free}\n"
         f"💎 PRO: {pro}\n"
         f"👑 ULTRA: {ultra}\n"
-        f"🛡 Администраторов: {admins_count}"
+        f"🛡 Администраторов: {admins_count}\n"
+        f"💳 Успешных платежей: {payments_count}"
     )
 
     await call.answer()
 
 
+# ==========================================
+# СПИСОК ПОЛЬЗОВАТЕЛЕЙ
+# ==========================================
+
 @dp.callback_query(F.data == "admin_users")
 async def admin_users(call: CallbackQuery):
     if not is_admin(call.from_user.id):
-        await call.answer("Нет доступа.", show_alert=True)
+        await call.answer(
+            "Нет доступа.",
+            show_alert=True
+        )
         return
 
     rows = db.execute(
@@ -496,39 +670,46 @@ async def admin_users(call: CallbackQuery):
     ).fetchall()
 
     if not rows:
-        text = "Пользователей пока нет."
-    else:
-        text = "👥 Последние 20 пользователей:\n\n"
+        await call.message.answer(
+            "Пользователей пока нет."
+        )
+        await call.answer()
+        return
 
-        for uid, plan, expires in rows:
-            if expires == 0 and plan != "FREE":
-                expiry = "Навсегда"
-            elif expires > 0:
-                expiry = time.strftime(
-                    "%d.%m.%Y",
-                    time.localtime(expires)
-                )
-            else:
-                expiry = "—"
+    text = "👥 Последние 20 пользователей:\n\n"
 
-            text += (
-                f"🆔 {uid}\n"
-                f"Тариф: {plan}\n"
-                f"До: {expiry}\n\n"
+    for uid, plan, expires in rows:
+        if expires == 0 and plan != "FREE":
+            expiry = "Навсегда"
+        elif expires > 0:
+            expiry = time.strftime(
+                "%d.%m.%Y",
+                time.localtime(expires)
             )
+        else:
+            expiry = "—"
+
+        text += (
+            f"🆔 {uid}\n"
+            f"Тариф: {plan}\n"
+            f"До: {expiry}\n\n"
+        )
 
     await call.message.answer(text)
     await call.answer()
 
 
-# =========================
+# ==========================================
 # ВЫДАЧА И СНЯТИЕ ПОДПИСОК
-# =========================
+# ==========================================
 
 @dp.callback_query(F.data == "admin_grant")
 async def admin_grant(call: CallbackQuery):
     if not is_admin(call.from_user.id):
-        await call.answer("Нет доступа.", show_alert=True)
+        await call.answer(
+            "Нет доступа.",
+            show_alert=True
+        )
         return
 
     pending_actions[call.from_user.id] = "grant"
@@ -538,8 +719,8 @@ async def admin_grant(call: CallbackQuery):
         "<code>ID PRO 30</code>\n"
         "<code>ID ULTRA 90</code>\n"
         "<code>ID ULTRA forever</code>\n\n"
-        "Где ID — Telegram ID пользователя.\n"
-        "Доступные сроки: 7, 30, 90 или forever.",
+        "Сроки: 7, 30, 90 или forever.\n"
+        "Для отмены отправь /cancel.",
         parse_mode="HTML"
     )
 
@@ -549,22 +730,26 @@ async def admin_grant(call: CallbackQuery):
 @dp.callback_query(F.data == "admin_revoke")
 async def admin_revoke(call: CallbackQuery):
     if not is_admin(call.from_user.id):
-        await call.answer("Нет доступа.", show_alert=True)
+        await call.answer(
+            "Нет доступа.",
+            show_alert=True
+        )
         return
 
     pending_actions[call.from_user.id] = "revoke"
 
     await call.message.answer(
-        "❌ Отправь Telegram ID пользователя, "
-        "у которого нужно снять подписку."
+        "❌ Отправь Telegram ID пользователя,\n"
+        "у которого нужно снять подписку.\n\n"
+        "Для отмены отправь /cancel."
     )
 
     await call.answer()
 
 
-# =========================
+# ==========================================
 # УПРАВЛЕНИЕ АДМИНИСТРАТОРАМИ
-# =========================
+# ==========================================
 
 @dp.callback_query(F.data == "admin_add")
 async def admin_add(call: CallbackQuery):
@@ -578,8 +763,9 @@ async def admin_add(call: CallbackQuery):
     pending_actions[call.from_user.id] = "add_admin"
 
     await call.message.answer(
-        "➕ Отправь Telegram ID пользователя, "
-        "которому нужно выдать админ-права."
+        "➕ Отправь Telegram ID пользователя,\n"
+        "которому нужно выдать админ-права.\n\n"
+        "Для отмены отправь /cancel."
     )
 
     await call.answer()
@@ -597,8 +783,9 @@ async def admin_remove(call: CallbackQuery):
     pending_actions[call.from_user.id] = "remove_admin"
 
     await call.message.answer(
-        "➖ Отправь Telegram ID администратора, "
-        "у которого нужно снять права."
+        "➖ Отправь Telegram ID администратора,\n"
+        "у которого нужно снять права.\n\n"
+        "Для отмены отправь /cancel."
     )
 
     await call.answer()
@@ -607,11 +794,18 @@ async def admin_remove(call: CallbackQuery):
 @dp.callback_query(F.data == "admin_list")
 async def admin_list(call: CallbackQuery):
     if not is_root(call.from_user.id):
-        await call.answer("Нет доступа.", show_alert=True)
+        await call.answer(
+            "Нет доступа.",
+            show_alert=True
+        )
         return
 
     rows = db.execute(
-        "SELECT user_id FROM admins ORDER BY added_at DESC"
+        """
+        SELECT user_id
+        FROM admins
+        ORDER BY added_at DESC
+        """
     ).fetchall()
 
     text = (
@@ -629,9 +823,66 @@ async def admin_list(call: CallbackQuery):
     await call.answer()
 
 
-# =========================
-# ОБРАБОТКА ВВОДА АДМИНА
-# =========================
+# ==========================================
+# ЖУРНАЛ ДЕЙСТВИЙ
+# ==========================================
+
+@dp.callback_query(F.data == "admin_logs")
+async def admin_logs(call: CallbackQuery):
+    if not is_root(call.from_user.id):
+        await call.answer(
+            "Только главный администратор.",
+            show_alert=True
+        )
+        return
+
+    rows = db.execute(
+        """
+        SELECT admin_id, action, target_id, details, created_at
+        FROM admin_logs
+        ORDER BY id DESC
+        LIMIT 30
+        """
+    ).fetchall()
+
+    if not rows:
+        await call.message.answer(
+            "📜 Журнал действий пока пуст."
+        )
+        await call.answer()
+        return
+
+    text = "📜 Журнал действий (последние 30):\n\n"
+
+    for admin_id, action, target_id, details, created_at in rows:
+        date = time.strftime(
+            "%d.%m.%Y %H:%M",
+            time.localtime(created_at)
+        )
+
+        text += (
+            f"👮 Администратор: {admin_id}\n"
+            f"⚙️ Действие: {action}\n"
+            f"👤 Пользователь: {target_id}\n"
+            f"📝 {details}\n"
+            f"🕒 {date}\n\n"
+        )
+
+    # Telegram ограничивает длину одного сообщения
+    chunks = [
+        text[i:i + 4000]
+        for i in range(0, len(text), 4000)
+    ]
+
+    for chunk in chunks:
+        await call.message.answer(chunk)
+
+    await call.answer()
+
+
+# ==========================================
+# ОБРАБОТКА КОМАНД АДМИНИСТРАТОРОВ
+# ==========================================
 
 @dp.message(
     F.text,
@@ -649,6 +900,8 @@ async def admin_input(message: Message):
     text = message.text.strip()
 
     try:
+
+        # ВЫДАЧА ПОДПИСКИ
         if action == "grant":
             parts = text.split()
 
@@ -658,6 +911,9 @@ async def admin_input(message: Message):
             target_id = int(parts[0])
             plan = parts[1].upper()
             duration = parts[2].lower()
+
+            if target_id <= 0:
+                raise ValueError()
 
             if plan not in ("PRO", "ULTRA"):
                 raise ValueError()
@@ -686,6 +942,13 @@ async def admin_input(message: Message):
             )
             db.commit()
 
+            log_admin_action(
+                uid,
+                "Выдача подписки",
+                target_id,
+                f"{plan}, срок: {duration_text}"
+            )
+
             await message.answer(
                 "✅ Подписка выдана!\n\n"
                 f"🆔 Пользователь: {target_id}\n"
@@ -702,8 +965,19 @@ async def admin_input(message: Message):
             except Exception:
                 pass
 
+        # СНЯТИЕ ПОДПИСКИ
         elif action == "revoke":
             target_id = int(text)
+
+            if target_id <= 0:
+                raise ValueError()
+
+            if target_id == ROOT_ADMIN_ID:
+                await message.answer(
+                    "⛔ Нельзя снять подписку главного администратора."
+                )
+                return
+
             get_user(target_id)
 
             db.execute(
@@ -715,6 +989,13 @@ async def admin_input(message: Message):
                 (target_id,)
             )
             db.commit()
+
+            log_admin_action(
+                uid,
+                "Снятие подписки",
+                target_id,
+                "Тариф FREE"
+            )
 
             await message.answer(
                 f"✅ Подписка пользователя {target_id} снята."
@@ -728,86 +1009,124 @@ async def admin_input(message: Message):
             except Exception:
                 pass
 
+        # ВЫДАЧА АДМИН-ПРАВ
         elif action == "add_admin":
             if not is_root(uid):
                 raise PermissionError()
 
             target_id = int(text)
 
+            if target_id <= 0:
+                raise ValueError()
+
             if target_id == ROOT_ADMIN_ID:
                 await message.answer(
                     "Этот пользователь уже главный администратор."
                 )
-            else:
-                db.execute(
-                    """
-                    INSERT OR IGNORE INTO admins
-                    (user_id, added_by, added_at)
-                    VALUES (?, ?, ?)
-                    """,
-                    (target_id, uid, int(time.time()))
+                return
+
+            db.execute(
+                """
+                INSERT OR IGNORE INTO admins
+                (user_id, added_by, added_at)
+                VALUES (?, ?, ?)
+                """,
+                (target_id, uid, int(time.time()))
+            )
+            db.commit()
+
+            log_admin_action(
+                uid,
+                "Выдача админ-прав",
+                target_id,
+                "Пользователь назначен администратором"
+            )
+
+            await message.answer(
+                f"✅ Пользователь {target_id} теперь администратор."
+            )
+
+            try:
+                await bot.send_message(
+                    target_id,
+                    "🛡 Тебе выданы права администратора XAOS AI."
                 )
-                db.commit()
+            except Exception:
+                pass
 
-                await message.answer(
-                    f"✅ Пользователь {target_id} теперь администратор."
-                )
-
-                try:
-                    await bot.send_message(
-                        target_id,
-                        "🛡 Тебе выданы права администратора XAOS AI."
-                    )
-                except Exception:
-                    pass
-
+        # СНЯТИЕ АДМИН-ПРАВ
         elif action == "remove_admin":
             if not is_root(uid):
                 raise PermissionError()
 
             target_id = int(text)
 
+            if target_id <= 0:
+                raise ValueError()
+
             if target_id == ROOT_ADMIN_ID:
                 await message.answer(
                     "⛔ Нельзя снять права главного администратора."
                 )
-            else:
-                db.execute(
-                    "DELETE FROM admins WHERE user_id=?",
-                    (target_id,)
-                )
-                db.commit()
+                return
 
-                await message.answer(
-                    f"✅ Админ-права пользователя {target_id} сняты."
-                )
+            db.execute(
+                "DELETE FROM admins WHERE user_id=?",
+                (target_id,)
+            )
+            db.commit()
 
-                try:
-                    await bot.send_message(
-                        target_id,
-                        "ℹ️ Твои права администратора XAOS AI сняты."
-                    )
-                except Exception:
-                    pass
+            log_admin_action(
+                uid,
+                "Снятие админ-прав",
+                target_id,
+                "Администратор лишён прав"
+            )
+
+            await message.answer(
+                f"✅ Админ-права пользователя {target_id} сняты."
+            )
+
+            try:
+                await bot.send_message(
+                    target_id,
+                    "ℹ️ Твои права администратора XAOS AI сняты."
+                )
+            except Exception:
+                pass
 
     except PermissionError:
-        await message.answer("⛔ Недостаточно прав.")
+        await message.answer(
+            "⛔ Недостаточно прав."
+        )
+
     except (ValueError, TypeError):
         await message.answer(
-            "⚠️ Неверный формат.\n"
-            "Проверь ID, тариф и срок действия."
+            "⚠️ Неверный формат.\n\n"
+            "Выдача подписки:\n"
+            "123456789 PRO 30\n"
+            "123456789 ULTRA forever\n\n"
+            "Для других действий отправляй только ID."
         )
+
     except Exception as e:
-        print("ADMIN ERROR:", repr(e), flush=True)
-        await message.answer("⚠️ Произошла ошибка.")
+        print(
+            "ADMIN ERROR:",
+            repr(e),
+            flush=True
+        )
+
+        await message.answer(
+            "⚠️ Произошла ошибка. Проверь логи Render."
+        )
 
     finally:
         pending_actions.pop(uid, None)
 
 
-# =========================
+# ==========================================
 # ИИ GROQ
-# =========================
+# ==========================================
 
 @dp.message(F.text)
 async def ai_chat(message: Message):
@@ -834,10 +1153,12 @@ async def ai_chat(message: Message):
     )
 
     messages = history.get(uid, []).copy()
+
     messages.append({
         "role": "user",
         "content": message.text
     })
+
     messages = messages[-12:]
 
     try:
@@ -887,28 +1208,37 @@ async def ai_chat(message: Message):
         await message.answer(answer[:4000])
 
     except Exception as e:
-        print("GROQ ERROR:", repr(e), flush=True)
+        print(
+            "GROQ ERROR:",
+            repr(e),
+            flush=True
+        )
 
         await message.answer(
             "⚠️ Сейчас ИИ недоступен. Попробуй ещё раз."
         )
 
 
-# =========================
+# ==========================================
 # WEBHOOK / RENDER
-# =========================
+# ==========================================
 
 async def on_startup(app):
     base_url = os.getenv("RENDER_EXTERNAL_URL")
 
     if not base_url:
-        raise RuntimeError("RENDER_EXTERNAL_URL is missing")
+        raise RuntimeError(
+            "RENDER_EXTERNAL_URL is missing"
+        )
 
     await bot.set_webhook(
         f"{base_url}/webhook"
     )
 
-    print("XAOS AI webhook started", flush=True)
+    print(
+        "XAOS AI webhook started",
+        flush=True
+    )
 
 
 def main():
