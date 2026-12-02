@@ -27,7 +27,7 @@ GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 # Cloudflare Workers AI image generation.
 CLOUDFLARE_ACCOUNT_ID = os.getenv("CLOUDFLARE_ACCOUNT_ID")
 CLOUDFLARE_API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN")
-IMAGE_MODEL = os.getenv("IMAGE_MODEL", "@cf/black-forest-labs/flux-1-schnell")
+IMAGE_MODEL = os.getenv("IMAGE_MODEL", "@cf/black-forest-labs/flux-2-dev")
 
 ROOT_ADMIN_ID = int(os.getenv("ADMIN_ID", "8742558037"))
 PRO_STARS = int(os.getenv("PRO_STARS", "100"))
@@ -332,21 +332,49 @@ async def image_callback(call: CallbackQuery):
     await call.answer()
 
 async def generate_image(prompt, uid):
+    """Generate a detailed image with FLUX.2 Dev through Cloudflare Workers AI."""
     url = (
         "https://api.cloudflare.com/client/v4/accounts/"
         f"{CLOUDFLARE_ACCOUNT_ID}/ai/run/{IMAGE_MODEL}"
     )
     headers = {
-        "Authorization": f"Bearer {CLOUDFLARE_API_TOKEN}",
-        "Content-Type": "application/json"
+        "Authorization": f"Bearer {CLOUDFLARE_API_TOKEN}"
     }
-    body = {
-        "prompt": prompt,
-        "steps": 4
-    }
-    timeout = aiohttp.ClientTimeout(total=240)
+
+    # Respect an explicitly requested art style. Otherwise default to realistic
+    # photography while preserving the user's subject, colors and composition.
+    lowered = prompt.lower()
+    stylized_words = (
+        "аниме", "мультфильм", "мультяш", "рисунок", "иллюстрац",
+        "пиксель", "pixel art", "cartoon", "anime", "comic",
+        "digital painting", "watercolor", "акварел", "скетч", "3d render"
+    )
+    if any(word in lowered for word in stylized_words):
+        final_prompt = (
+            "Create an image matching the user's description. Preserve the exact "
+            "subject, requested colors, objects, pose, setting and artistic style. "
+            "Do not replace or invent the main subject. User description: " + prompt
+        )
+    else:
+        final_prompt = (
+            "Create a highly photorealistic image matching the user's description. "
+            "Preserve the exact subject, requested colors, objects, pose and setting. "
+            "Natural realistic colors, lifelike anatomy and proportions, detailed "
+            "textures, physically accurate lighting, professional photography, "
+            "sharp subject, realistic depth of field. Do not change the requested "
+            "subject or its color. User description: " + prompt
+        )
+
+    # FLUX.2 Dev requires multipart form data, not JSON.
+    form = aiohttp.FormData()
+    form.add_field("prompt", final_prompt)
+    form.add_field("steps", "12")
+    form.add_field("width", "1024")
+    form.add_field("height", "1024")
+
+    timeout = aiohttp.ClientTimeout(total=360)
     async with aiohttp.ClientSession(timeout=timeout) as session:
-        async with session.post(url, headers=headers, json=body) as response:
+        async with session.post(url, headers=headers, data=form) as response:
             content_type = response.headers.get("Content-Type", "")
             if response.status != 200:
                 try:
@@ -503,7 +531,7 @@ async def ai_or_image_prompt(message: Message):
         if not is_admin(uid) and used >= limit:
             await message.answer(f"⛔ Лимит изображений исчерпан: {used}/{limit} за сегодня.")
             return
-        status = await message.answer("🎨 Создаю изображение, это может занять 1–2 минуты…")
+        status = await message.answer("🎨 Создаю детализированное изображение. Это может занять несколько минут…")
         try:
             image_bytes = await generate_image(text, uid)
             await message.answer_photo(
@@ -982,5 +1010,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
-
